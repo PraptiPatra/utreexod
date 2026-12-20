@@ -1459,6 +1459,31 @@ func (sm *SyncManager) handleNotFoundMsg(nfmsg *notFoundMsg) {
 	}
 }
 
+// requestHeadersFor asks peer for the headers after our best header when it
+// announced a block that we don't have yet.
+func (sm *SyncManager) requestHeadersFor(peer *peerpkg.Peer, iv *wire.InvVect) {
+	have, err := sm.haveInventory(iv)
+	if err != nil {
+		log.Warnf("Unexpected failure when checking for announced "+
+			"block %v: %v", iv.Hash, err)
+		return
+	}
+	if have {
+		return
+	}
+
+	locator, err := sm.chain.LatestBlockLocatorByHeader()
+	if err != nil {
+		log.Errorf("Failed to get block locator for the latest "+
+			"header: %v", err)
+		return
+	}
+
+	log.Debugf("Sync peer %v announced unknown block %v, requesting "+
+		"headers", peer.Addr(), iv.Hash)
+	peer.PushGetHeadersMsg(locator, &zeroHash)
+}
+
 // haveInventory returns whether or not the inventory represented by the passed
 // inventory vector is known.  This includes checking all of the various places
 // inventory can be when it is in different states such as blocks that are part
@@ -1580,6 +1605,13 @@ func (sm *SyncManager) handleInvMsg(imsg *invMsg) {
 
 	// Don't request on inventory messages when we're in headers-first mode.
 	if sm.headersFirstMode {
+		// The sync peer announcing a block we don't have means it got
+		// ahead of the headers we asked it for, so ask for the new ones.
+		// Otherwise a sync that started with nothing to download, such as
+		// two regtest nodes meeting at genesis, never makes progress.
+		if lastBlock != -1 && peer == sm.syncPeer {
+			sm.requestHeadersFor(peer, invVects[lastBlock])
+		}
 		return
 	}
 
